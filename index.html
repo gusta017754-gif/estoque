@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Estoque</title>
+  <meta name="description" content="Controle de estoque: consulta, entradas, saídas e histórico.">
+  <meta name="theme-color" content="#1b5e20">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="barra">
+    <span class="barra-titulo" id="titulo">Estoque</span>
+    <span class="barra-status" id="status"></span>
+  </header>
+
+  <main id="view" tabindex="-1"></main>
+
+  <nav class="menu" id="menu">
+    <a href="#estoque" data-rota="estoque">
+      <svg viewBox="0 0 24 24"><path d="M3 7l9-4 9 4v10l-9 4-9-4z M3 7l9 4 9-4 M12 11v10"/></svg>
+      <span>Estoque</span>
+    </a>
+    <a href="#saida" data-rota="saida">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M7.5 12h9"/></svg>
+      <span>Saída</span>
+    </a>
+    <a href="#entrada" data-rota="entrada">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M7.5 12h9 M12 7.5v9"/></svg>
+      <span>Entrada</span>
+    </a>
+    <a href="#historico" data-rota="historico">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+      <span>Histórico</span>
+    </a>
+    <a href="#mais" data-rota="mais">
+      <svg viewBox="0 0 24 24"><path d="M4 6h16 M4 12h16 M4 18h16"/></svg>
+      <span>Mais</span>
+    </a>
+  </nav>
+
+  <div class="carregando" id="carregando" hidden><div class="roda"></div><p id="carregando-msg">Carregando…</p></div>
+  <div class="toast" id="toast" hidden></div>
+  <div class="modal-fundo" id="modal" hidden><div class="modal" role="dialog" aria-modal="true"></div></div>
+
+  <script src="demo.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
