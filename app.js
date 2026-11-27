@@ -54,13 +54,13 @@ const S = {
 async function api(acao, dados = {}) {
   const cfg = S.config;
   if (!cfg || !cfg.api) throw new Error('O app ainda não foi configurado.');
-  if (cfg.api === 'demo') return Demo.chamar(acao, dados);
+  if (cfg.api === 'demo') return Demo.chamar(acao, dados, cfg.aparelho || '');
   let r;
   try {
     r = await fetch(cfg.api, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ senha: cfg.senha, acao, dados }),
+      body: JSON.stringify({ senha: cfg.senha, aparelho: cfg.aparelho || '', acao, dados }),
     });
   } catch (e) {
     throw new Error('Sem conexão com a internet. Confira o sinal e tente de novo.');
@@ -172,7 +172,7 @@ function datalist(id, itens) {
 const ROTAS = {
   estoque: telaEstoque,
   produto: telaProduto,
-  saida: (p) => telaLancamento('saida', p),
+  saida: (p) => (lerLS('estoque-modo-saida', 'um') === 'lote' ? telaLote(p) : telaLancamento('saida', p)),
   entrada: (p) => telaLancamento('entrada', p),
   historico: telaHistorico,
   mais: telaMais,
@@ -326,7 +326,10 @@ async function telaProduto(nome) {
   try {
     const h = await api('historico', { produto: p.nome, limite: 15 });
     const el = $('#hist');
-    if (el) el.innerHTML = h.itens.length ? h.itens.map(movHTML).join('') : '<li class="vazio">Nenhuma movimentação ainda.</li>';
+    if (el) {
+      el.innerHTML = h.itens.length ? h.itens.map(movHTML).join('') : '<li class="vazio">Nenhuma movimentação ainda.</li>';
+      ligarMovs(el, h.itens, rotear);
+    }
   } catch (e) {
     const el = $('#hist');
     if (el) el.innerHTML = `<li class="vazio">Não foi possível carregar o histórico.<br>${esc(e.message)}</li>`;
@@ -362,7 +365,7 @@ function seletorProduto(el, { inicial, aoMudar }) {
         <button type="button">Trocar</button></div>`;
       $('button', el).onclick = () => { escolhido = null; desenhar(); aoMudar(null); $('input', el).focus(); };
     } else {
-      el.innerHTML = `<input type="search" placeholder="Digite o nome ou código" autocomplete="off" id="busca-produto"><ul class="sugestoes"></ul>`;
+      el.innerHTML = `<input type="search" placeholder="Digite o nome ou código" autocomplete="off" aria-label="Produto"><ul class="sugestoes"></ul>`;
       const inp = $('input', el), ul = $('ul', el);
       inp.addEventListener('input', () => {
         const t = inp.value.trim();
@@ -393,6 +396,7 @@ function telaLancamento(tipo, nomeInicial) {
   const v = $('#view');
   v.innerHTML = `
     <h1>${saida ? '− Dar baixa (saída)' : '+ Lançar entrada'}</h1>
+    ${saida ? seletorModoHTML('um') : ''}
     <form id="form" novalidate>
       <label>Produto</label>
       <div id="seletor"></div>
@@ -440,6 +444,7 @@ function telaLancamento(tipo, nomeInicial) {
       <button type="submit" class="btn grande ${saida ? 'vermelho' : ''}">${saida ? 'Confirmar baixa' : 'Confirmar entrada'}</button>
     </form>`;
 
+  if (saida) ligarSeletorModo();
   const qtd = $('#qtd');
   const sel = seletorProduto($('#seletor'), { inicial: nomeInicial, aoMudar: atualizarDica });
   function atualizarDica() {
@@ -474,7 +479,7 @@ function telaLancamento(tipo, nomeInicial) {
     e.preventDefault();
     const p = sel.get();
     const q = parseNum(qtd.value);
-    if (!p) { toast('Escolha o produto.', { erro: true }); const b = $('#busca-produto'); if (b) b.focus(); return; }
+    if (!p) { toast('Escolha o produto.', { erro: true }); const b = $('#seletor input'); if (b) b.focus(); return; }
     if (q == null || q <= 0) { toast('Digite a quantidade.', { erro: true }); qtd.focus(); return; }
     const val = (id) => { const el = $('#' + id); return el ? el.value.trim() : ''; };
     const novo = saida ? p.saldo - q : p.saldo + q;
@@ -518,28 +523,295 @@ function telaLancamento(tipo, nomeInicial) {
   });
 }
 
+/** Desfaz um lançamento ({aba, linha, produto, qtd}) ou um lote inteiro ({itens: [...]}). */
 async function desfazer(r, und) {
   carregando(true, 'Desfazendo…');
   try {
-    const x = await api('desfazer', { aba: r.aba, linha: r.linha, produto: r.produto, qtd: r.qtd });
-    atualizarSaldoLocal(x.produto, x.saldo);
-    toast(`Desfeito. ${x.produto}: ${fmt(x.saldo)} ${und || ''}`);
-    if (/^#(estoque|produto)/.test(location.hash)) rotear();
+    const pedido = r.itens ? { itens: r.itens } : { aba: r.aba, linha: r.linha, produto: r.produto, qtd: r.qtd };
+    const x = await api('desfazer', pedido);
+    if (x.saldos) Object.keys(x.saldos).forEach((n) => atualizarSaldoLocal(n, x.saldos[n]));
+    else atualizarSaldoLocal(x.produto, x.saldo);
+    toast(x.n > 1 ? `Lote desfeito (${x.n} produtos).` : `Desfeito. ${x.produto}: ${fmt(x.saldo)} ${und || ''}`);
+    if (/^#(estoque|produto|saida)/.test(location.hash)) rotear();
+  } catch (e) { toast(e.message, { erro: true }); } finally { carregando(false); }
+}
+
+/* ================= BAIXA EM LOTE ================= */
+function seletorModoHTML(atual) {
+  return `<div class="modo">
+    <button type="button" data-modo="um" class="${atual === 'um' ? 'ativo' : ''}">Um produto</button>
+    <button type="button" data-modo="lote" class="${atual === 'lote' ? 'ativo' : ''}">Vários produtos (lote)</button>
+  </div>`;
+}
+function ligarSeletorModo() {
+  $$('[data-modo]').forEach((b) => {
+    b.onclick = () => {
+      if (b.classList.contains('ativo')) return;
+      gravarLS('estoque-modo-saida', b.dataset.modo);
+      rotear();
+    };
+  });
+}
+
+function telaLote(nomeInicial) {
+  titulo('Baixa em lote');
+  const L = listas();
+  const ultimo = lerLS('estoque-ultima-saida', {});
+  const v = $('#view');
+  v.innerHTML = `
+    <h1>− Dar baixa (saída)</h1>
+    ${seletorModoHTML('lote')}
+    <form id="form" novalidate>
+      <section class="bloco">
+        <h2>1. Dados da aplicação</h2>
+        <p class="dica">Preencha uma vez só: valem para todos os produtos.</p>
+        <div class="duas">
+          <div><label for="data">Data</label><input id="data" type="date" value="${hojeISO()}" max="${hojeISO()}"></div>
+          <div><label for="ha">Área (ha)</label><input id="ha" inputmode="decimal" value="${esc(ultimo.ha || '')}"></div>
+        </div>
+        <label for="talhao">Talhão</label>
+        <input id="talhao" list="dl-talhoes" autocomplete="off" value="${esc(ultimo.talhao || '')}">
+        ${datalist('dl-talhoes', L.talhoes)}
+        <label for="aplicacao">Aplicação</label>
+        <input id="aplicacao" list="dl-aplicacoes" autocomplete="off" value="${esc(ultimo.aplicacao || '')}" placeholder="Ex.: DESSECAÇÃO">
+        ${datalist('dl-aplicacoes', L.aplicacoes)}
+        <label for="operador">Operador</label>
+        <input id="operador" list="dl-operadores" autocomplete="off" value="${esc(ultimo.operador || '')}">
+        ${datalist('dl-operadores', L.operadores)}
+        <details class="mais-detalhes">
+          <summary>Mais detalhes (opcional)</summary>
+          <div class="duas">
+            <div><label for="pulverizador">Pulverizador</label><input id="pulverizador" list="dl-pulv" autocomplete="off" value="${esc(ultimo.pulverizador || '')}">${datalist('dl-pulv', L.pulverizadores)}</div>
+            <div><label for="vazao">Vazão</label><input id="vazao" inputmode="decimal" value="${esc(ultimo.vazao || '')}"></div>
+          </div>
+          <label for="obs">Observação</label>
+          <textarea id="obs"></textarea>
+        </details>
+      </section>
+      <h2>2. Produtos</h2>
+      <div id="itens" class="itens"></div>
+      <button type="button" class="btn claro" id="adicionar">+ Adicionar outro produto</button>
+      <button type="submit" class="btn grande vermelho" id="confirmar">Confirmar baixa de todos</button>
+    </form>`;
+
+  let seq = 0;
+  const itens = [];
+  const ha = () => parseNum($('#ha').value);
+
+  function calcular(it) {
+    const dose = parseNum(it.dose.value);
+    if (ha() > 0 && dose > 0 && (it.qtd.value === '' || it.auto)) {
+      it.qtd.value = fmt(Math.round(ha() * dose * 1000) / 1000);
+      it.auto = true;
+    } else if (it.auto && !(ha() > 0 && dose > 0)) {
+      it.qtd.value = '';
+    }
+  }
+
+  function adicionar(inicial) {
+    const id = ++seq;
+    const box = document.createElement('div');
+    box.className = 'item-lote';
+    box.innerHTML = `
+      <div class="item-topo"><b class="item-num"></b><button type="button" class="remover">✕ Remover</button></div>
+      <div class="item-sel"></div>
+      <div class="duas">
+        <div><label for="dose-${id}" class="lbl-dose">Dose por ha</label><input id="dose-${id}" class="dose" inputmode="decimal"></div>
+        <div><label for="qtd-${id}" class="lbl-qtd">Quantidade total</label><input id="qtd-${id}" class="qtd" inputmode="decimal"></div>
+      </div>
+      <p class="dica item-dica"></p>`;
+    $('#itens').appendChild(box);
+    const it = { box, auto: false, dose: $('.dose', box), qtd: $('.qtd', box) };
+    it.sel = seletorProduto($('.item-sel', box), { inicial, aoMudar: atualizar });
+    it.dose.addEventListener('input', () => { calcular(it); atualizar(); });
+    it.qtd.addEventListener('input', () => { it.auto = false; atualizar(); });
+    $('.remover', box).onclick = () => {
+      itens.splice(itens.indexOf(it), 1);
+      box.remove();
+      if (!itens.length) adicionar();
+      atualizar();
+    };
+    itens.push(it);
+    atualizar();
+    return it;
+  }
+
+  /** Mostra "saldo atual → saldo depois" em cada produto (descontando repetidos). */
+  function atualizar() {
+    const usado = {};
+    let n = 0;
+    itens.forEach((it, i) => {
+      const p = it.sel.get();
+      const q = parseNum(it.qtd.value);
+      const dica = $('.item-dica', it.box);
+      $('.item-num', it.box).textContent = 'Produto ' + (i + 1);
+      $('.lbl-dose', it.box).textContent = 'Dose por ha' + (p ? ` (${p.und}/ha)` : '');
+      $('.lbl-qtd', it.box).textContent = 'Quantidade total' + (p ? ` (${p.und})` : '');
+      it.box.classList.remove('negativo');
+      dica.className = 'dica item-dica';
+      if (!p) { dica.textContent = ''; return; }
+      const k = chave(p.nome);
+      const antes = p.saldo - (usado[k] || 0);
+      if (!(q > 0)) { dica.textContent = `Saldo atual: ${fmt(antes)} ${p.und}`; return; }
+      n++;
+      const repetido = usado[k] > 0;
+      usado[k] = (usado[k] || 0) + q;
+      const depois = antes - q;
+      dica.textContent = `Saldo: ${fmt(antes)} → ${fmt(depois)} ${p.und}${repetido ? ' (produto repetido na lista)' : ''}`;
+      if (depois < 0) {
+        dica.className += ' aviso';
+        dica.textContent += ' — ficaria negativo!';
+        it.box.classList.add('negativo');
+      }
+    });
+    $('#confirmar').textContent = n > 1 ? `Confirmar baixa de todos (${n})` : 'Confirmar baixa de todos';
+  }
+
+  $('#ha').addEventListener('input', () => { itens.forEach(calcular); atualizar(); });
+  $('#adicionar').onclick = () => { const it = adicionar(); const b = $('input', it.box); if (b) b.focus(); };
+  ligarSeletorModo();
+  adicionar(nomeInicial || undefined);
+
+  $('#form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const val = (id) => $('#' + id).value.trim();
+    const linhas = [];
+    for (let i = 0; i < itens.length; i++) {
+      const it = itens[i];
+      const p = it.sel.get();
+      const q = parseNum(it.qtd.value);
+      if (!p && !it.qtd.value.trim() && !it.dose.value.trim()) continue; // linha vazia: ignora
+      if (!p) { toast(`Produto ${i + 1}: escolha o produto.`, { erro: true }); return; }
+      if (!(q > 0)) { toast(`Produto ${i + 1} (${p.nome}): digite a dose ou a quantidade.`, { erro: true }); it.qtd.focus(); return; }
+      linhas.push({ p, q, dose: parseNum(it.dose.value) });
+    }
+    if (!linhas.length) { toast('Adicione pelo menos um produto.', { erro: true }); return; }
+
+    const usado = {};
+    let negativos = 0;
+    const resumo = linhas.map((l) => {
+      const k = chave(l.p.nome);
+      const antes = l.p.saldo - (usado[k] || 0);
+      usado[k] = (usado[k] || 0) + l.q;
+      const depois = antes - l.q;
+      if (depois < 0) negativos++;
+      return `<li class="${depois < 0 ? 'neg' : ''}"><span><b>${esc(l.p.nome)}</b><br>
+        <small>${fmt(antes)} → ${fmt(depois)} ${esc(l.p.und)}${depois < 0 ? ' ⚠ negativo' : ''}</small></span>
+        <b class="q">−${fmt(l.q)} ${esc(l.p.und)}</b></li>`;
+    }).join('');
+    const info = [
+      'Data: ' + val('data').split('-').reverse().join('/'),
+      val('talhao') && 'Talhão: ' + val('talhao'),
+      val('aplicacao') && 'Aplicação: ' + val('aplicacao'),
+      val('operador') && 'Operador: ' + val('operador'),
+      ha() > 0 && 'Área: ' + fmt(ha()) + ' ha',
+    ].filter(Boolean).map(esc).join(' · ');
+    const ok = await confirmar(
+      `Dar baixa de ${linhas.length} produto${linhas.length > 1 ? 's' : ''}?`,
+      `<p class="dica">${info}</p><ul class="resumo-lote">${resumo}</ul>
+       ${negativos ? `<p class="dica aviso">⚠ ${negativos} produto${negativos > 1 ? 's vão' : ' vai'} ficar com saldo negativo. Confira as quantidades.</p>` : ''}`,
+      { ok: 'Sim, dar baixa de todos', cor: 'vermelho' });
+    if (!ok) return;
+
+    const comum = {
+      data: dataDoCampo(val('data')), talhao: val('talhao'), aplicacao: val('aplicacao'), operador: val('operador'),
+      ha: ha(), pulverizador: val('pulverizador'), vazao: parseNum(val('vazao')), obs: val('obs'),
+    };
+    gravarLS('estoque-ultima-saida', { talhao: comum.talhao, aplicacao: comum.aplicacao, operador: comum.operador, pulverizador: comum.pulverizador, ha: val('ha'), vazao: val('vazao') });
+    carregando(true, 'Salvando o lote…');
+    try {
+      const r = await api('saidaLote', { comum, itens: linhas.map((l) => ({ produto: l.p.nome, quantidade: l.q, dose: l.dose })) });
+      Object.keys(r.saldos).forEach((n) => atualizarSaldoLocal(n, r.saldos[n]));
+      itens.slice().forEach((it) => it.box.remove());
+      itens.length = 0;
+      $('#obs').value = '';
+      adicionar();
+      toast(`Baixa de ${r.linhas.length} produto${r.linhas.length > 1 ? 's' : ''} registrada!`, {
+        acao: () => desfazer({ itens: r.linhas }), rotulo: 'Desfazer lote',
+      });
+    } catch (err) {
+      toast(err.message, { erro: true });
+    } finally { carregando(false); }
+  });
+}
+
+/* ================= DETALHE E EXCLUSÃO DE LANÇAMENTO ================= */
+/** Liga o toque nos itens de uma lista de movimentações. */
+function ligarMovs(ul, itens, depois) {
+  ul.onclick = (e) => {
+    const li = e.target.closest('[data-i]');
+    if (li && itens[Number(li.dataset.i)]) detalheMov(itens[Number(li.dataset.i)], depois);
+  };
+  ul.onkeydown = (e) => { if (e.key === 'Enter') ul.onclick(e); };
+}
+
+function detalheMov(m, depois) {
+  const ent = m.tipo === 'entrada';
+  const campos = [
+    ['Data', fmtData(m.data)],
+    ['Quantidade', `${ent ? '+' : '−'}${fmt(m.qtd)} ${m.und || ''}`],
+    ...(ent
+      ? [['Fornecedor', m.fornecedor], ['Nota fiscal', m.nf], ['Preço unitário', m.preco == null ? '' : 'R$ ' + fmt(m.preco)], ['Vencimento', fmtData(m.vencimento)]]
+      : [['Talhão', m.talhao], ['Aplicação', m.aplicacao], ['Operador', m.operador], ['Área (ha)', fmt(m.ha)], ['Dose por ha', fmt(m.dose)],
+        ['Lote', m.loteN > 1 ? `${m.loteN} produtos lançados juntos` : '']]),
+    ['Observação', m.obs],
+  ].filter((c) => c[1] !== '' && c[1] != null);
+  const md = modal(`<h3>${ent ? '+ Entrada' : '− Saída'} · ${esc(m.produto)}</h3>
+    <dl class="ficha">${campos.map((c) => `<div><dt>${esc(c[0])}</dt><dd>${esc(c[1])}</dd></div>`).join('')}</dl>
+    <button type="button" class="btn vermelho" data-a="excluir">🗑 Excluir lançamento</button>
+    <button type="button" class="btn claro" data-a="fechar">Fechar</button>`);
+  $('[data-a="fechar"]', md).onclick = fecharModal;
+  $('[data-a="excluir"]', md).onclick = () => excluirMov(m, depois);
+}
+
+function perguntarLote(m, resumoHTML) {
+  return new Promise((resolve) => {
+    const md = modal(`<h3>Tem certeza que quer excluir?</h3>${resumoHTML}
+      <p class="dica">Este lançamento faz parte de uma <b>baixa em lote</b> com ${m.loteN} produtos.</p>
+      <button type="button" class="btn vermelho" data-r="um">Excluir só este produto</button>
+      <button type="button" class="btn vermelho" data-r="lote">Excluir o lote inteiro (${m.loteN} produtos)</button>
+      <button type="button" class="btn claro" data-r="">Cancelar</button>`);
+    $$('[data-r]', md).forEach((b) => { b.onclick = () => { fecharModal(); resolve(b.dataset.r); }; });
+  });
+}
+
+async function excluirMov(m, depois) {
+  const ent = m.tipo === 'entrada';
+  const resumo = `<p><b>${esc(m.produto)}</b></p>
+    <p>${esc(fmtData(m.data))} · <b>${ent ? '+' : '−'}${fmt(m.qtd)} ${esc(m.und || '')}</b> (${ent ? 'entrada' : 'saída'})</p>`;
+  let loteInteiro = false;
+  if (m.lote && m.loteN > 1) {
+    const r = await perguntarLote(m, resumo);
+    if (!r) return;
+    loteInteiro = r === 'lote';
+  } else {
+    const ok = await confirmar('Tem certeza que quer excluir?',
+      resumo + '<p class="dica">O saldo do produto será recalculado. Fica um registro na aba EXCLUÍDOS da planilha.</p>',
+      { ok: 'Sim, excluir', cor: 'vermelho' });
+    if (!ok) return;
+  }
+  carregando(true, 'Excluindo…');
+  try {
+    const r = await api('excluir', { aba: m.aba, linha: m.linha, produto: m.produto, qtd: m.qtd, data: m.data, loteInteiro });
+    Object.keys(r.saldos).forEach((n) => atualizarSaldoLocal(n, r.saldos[n]));
+    toast(r.n > 1 ? `Lote excluído (${r.n} lançamentos).` : 'Lançamento excluído.');
+    if (depois) depois();
   } catch (e) { toast(e.message, { erro: true }); } finally { carregando(false); }
 }
 
 /* ================= TELA: HISTÓRICO ================= */
-function movHTML(m) {
+function movHTML(m, i) {
   const ent = m.tipo === 'entrada';
   const detalhes = ent
     ? [m.fornecedor, m.nf && 'NF ' + m.nf].filter(Boolean).join(' · ')
     : [m.talhao, m.aplicacao, m.operador].filter(Boolean).join(' · ');
-  return `<li class="mov ${m.tipo}">
+  return `<li class="mov ${m.tipo}" data-i="${i}" tabindex="0" role="button">
     <div class="seta">${ent ? '+' : '−'}</div>
     <div class="info">
       <div class="nome">${esc(m.produto)}</div>
       <div class="sub">${esc(fmtData(m.data))}${detalhes ? ' · ' + esc(detalhes) : ''}</div>
       ${m.obs ? `<div class="sub">${esc(m.obs)}</div>` : ''}
+      ${m.loteN > 1 ? `<span class="selo-lote">Lote · ${m.loteN} produtos</span>` : ''}
     </div>
     <div class="q">${ent ? '+' : '−'}${fmt(m.qtd)} <small>${esc(m.und || '')}</small></div>
   </li>`;
@@ -558,17 +830,21 @@ function telaHistorico() {
       <button type="button" class="chip" data-t="saida">− Saídas</button>
     </div>
     <p class="dica" id="h-total"></p>
+    <p class="dica">Toque num lançamento para ver os detalhes ou excluir.</p>
     <ul class="lista" id="h-lista"></ul>
     <button type="button" class="btn claro" id="h-mais" hidden>Carregar mais</button>`;
 
   let pedido = 0;
+  const itens = [];
+  ligarMovs($('#h-lista'), itens, () => buscar(false));
   async function buscar(acrescentar) {
     const meu = ++pedido;
     if (!acrescentar) { H.inicio = 0; $('#h-lista').innerHTML = '<li class="vazio">Carregando…</li>'; }
     try {
       const r = await api('historico', { tipo: H.tipo, busca: H.busca, inicio: H.inicio, limite: 40 });
       if (meu !== pedido) return;
-      const html = r.itens.map(movHTML).join('');
+      if (!acrescentar) itens.length = 0;
+      const html = r.itens.map((m) => movHTML(m, itens.push(m) - 1)).join('');
       if (acrescentar) $('#h-lista').insertAdjacentHTML('beforeend', html);
       else $('#h-lista').innerHTML = html || '<li class="vazio">Nada encontrado.</li>';
       H.inicio += r.itens.length;
@@ -600,7 +876,7 @@ function telaMais() {
       <button type="button" id="exportar"><span class="ic">📊</span>Exportar para Excel</button>
       ${planilha ? `<a href="${esc(planilha)}" target="_blank" rel="noopener"><span class="ic">🗂️</span>Abrir a planilha no Google</a>` : ''}
       <button type="button" id="atualizar"><span class="ic">🔄</span>Atualizar dados agora</button>
-      <a href="#config"><span class="ic">⚙️</span>Configurações</a>
+      <a href="#config"><span class="ic">⚙️</span><span>Configurações<br><small class="dica">Este aparelho: ${esc((S.config && S.config.aparelho) || 'sem nome')}</small></span></a>
     </div>
     <p class="dica" style="margin-top:20px">${S.dados && S.dados.agora ? 'Dados atualizados em ' + esc(fmtData(S.dados.agora)) : ''}</p>`;
   $('#exportar').onclick = exportarExcel;
@@ -755,7 +1031,10 @@ function telaConfig() {
       <input id="c-api" value="${esc(real ? c.api : '')}" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" inputmode="url">
       <label for="c-senha">Senha do app</label>
       <input id="c-senha" type="password" value="${esc(real ? c.senha : '')}" autocomplete="current-password">
-      <button type="submit" class="btn grande">Conectar</button>
+      <label for="c-aparelho">Nome deste aparelho</label>
+      <input id="c-aparelho" value="${esc(c.aparelho || '')}" placeholder="Ex.: Celular do escritório" autocomplete="off" maxlength="40">
+      <p class="dica">Aparece na aba EXCLUÍDOS da planilha, para saber de qual aparelho veio cada exclusão.</p>
+      <button type="submit" class="btn grande">${S.config ? 'Salvar' : 'Conectar'}</button>
     </form>
     <h2>Só quer ver como funciona?</h2>
     <button type="button" class="btn claro" id="c-demo">Experimentar com dados de exemplo</button>
@@ -768,7 +1047,7 @@ function telaConfig() {
     if (!/^https:\/\/script\.google(usercontent)?\.com\/.+/.test(apiUrl)) { toast('O endereço deve começar com https://script.google.com/', { erro: true }); return; }
     if (!senha) { toast('Digite a senha.', { erro: true }); return; }
     const antes = S.config;
-    S.config = { api: apiUrl, senha };
+    S.config = { api: apiUrl, senha, aparelho: $('#c-aparelho').value.trim() };
     if (await recarregar()) {
       gravarLS('estoque-config', S.config);
       toast('Conectado! ' + produtos().length + ' produtos carregados.');
@@ -778,13 +1057,32 @@ function telaConfig() {
     }
   });
   $('#c-demo').onclick = async () => {
-    S.config = { api: 'demo', senha: '' };
+    S.config = { api: 'demo', senha: '', aparelho: $('#c-aparelho').value.trim() };
     gravarLS('estoque-config', S.config);
     await recarregar();
     ir('#estoque');
   };
   const z = $('#c-zerar');
   if (z) z.onclick = async () => { Demo.zerar(); await recarregar(); toast('Dados de exemplo recomeçados.'); };
+}
+
+/** Pergunta uma vez o nome do aparelho (para quem já usava o app antes desse campo existir). */
+function perguntarAparelho() {
+  const md = modal(`<h3>Qual o nome deste aparelho?</h3>
+    <p class="dica">Ele aparece na aba EXCLUÍDOS da planilha, para saber de qual aparelho veio cada exclusão. Dá para mudar depois em Mais → Configurações.</p>
+    <input id="m-aparelho" placeholder="Ex.: Celular do escritório" maxlength="40" autocomplete="off">
+    <button type="button" class="btn grande" data-r="1">Salvar</button>
+    <button type="button" class="btn claro" data-r="0">Agora não</button>`);
+  const inp = $('#m-aparelho', md);
+  setTimeout(() => inp.focus(), 50);
+  $$('[data-r]', md).forEach((b) => {
+    b.onclick = () => {
+      S.config.aparelho = b.dataset.r === '1' ? inp.value.trim() : '';
+      gravarLS('estoque-config', S.config);
+      fecharModal();
+      if (S.config.aparelho) toast('Nome do aparelho salvo.');
+    };
+  });
 }
 
 /* ================= INÍCIO ================= */
@@ -808,6 +1106,7 @@ document.addEventListener('visibilitychange', () => {
     const ok = await recarregar({ silencioso: tinha });
     // redesenha só telas que mostram saldos, sem apagar formulário em andamento
     if (ok && $('#modal').hidden && /^#?(estoque|produto\/.*)?$/.test(location.hash)) rotear();
+    if (S.config.aparelho === undefined && $('#modal').hidden) perguntarAparelho();
   }
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('sw.js').catch(() => { /* sem modo offline */ });

@@ -1,6 +1,6 @@
 /* Guarda os arquivos do app no celular para ele abrir rápido e até sem internet.
    Os dados do estoque NÃO passam por aqui: sempre vêm do Google. */
-const VERSAO = 'estoque-v1';
+const VERSAO = 'estoque-v3';
 const ARQUIVOS = ['./', 'index.html', 'style.css', 'app.js', 'demo.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', (e) => {
